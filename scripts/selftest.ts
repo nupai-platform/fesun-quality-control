@@ -1,4 +1,4 @@
-/** End-to-end CLI selftest: one valid FAST run plus six fail-closed attack cases. */
+/** End-to-end CLI selftest: one valid FAST run plus eleven fail-closed attack cases. */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +6,15 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { parseCandidateEvidence, sealCandidateEvidence } from '../reporters/playwright-evidence-reporter.ts';
 import { validateProbeTarget } from './collect-oracle-evidence.ts';
-import { readJSON, sha256, sha256File, stableStringify, type EvidenceEvent } from './lib.ts';
+import {
+  IDENTITY_REPORT_PATH,
+  probeTargetIdentity,
+  type TargetIdentityReport,
+} from './verify-target-identity.ts';
+import {
+  readJSON, readYAML, sha256, sha256File, stableStringify,
+  type BugPacket, type EvidenceEvent,
+} from './lib.ts';
 
 const root = process.cwd();
 const packet = 'examples/store-STO-190-fast/bug-packet.yaml';
@@ -47,10 +55,36 @@ function writeRuntimeArtifacts(event: EvidenceEvent): void {
     errors: [],
   }));
   writeFileSync('artifacts/evidence-raw/fast.json', JSON.stringify(event));
+  writeIdentity(identityReport());
   writeFileSync('artifacts/execution-state.json', JSON.stringify({
     state: 'EXECUTING', state_entered_at: new Date().toISOString(), retry_count: 0,
     cost_usd: 0, api_calls: 1, parallel_runs: 1, cleanup_debt: 0,
   }));
+}
+
+function identityReport(overrides: Partial<TargetIdentityReport> = {}): TargetIdentityReport {
+  const parsed = readYAML<BugPacket>(packet);
+  return {
+    computed_by: 'verify-target-identity.ts',
+    generated_at: new Date().toISOString(),
+    packet,
+    packet_sha256: packetHash,
+    target_system: parsed.environment.target_system,
+    base_url_env: parsed.environment.base_url_env,
+    origin: 'https://store-staging.internal',
+    identity_header: 'x-fesun-environment',
+    expected_environment_id: parsed.environment.expected_environment_id,
+    observed_environment_id: parsed.environment.expected_environment_id,
+    http_status: 200,
+    ok: true,
+    reasons: [],
+    ...overrides,
+  };
+}
+
+function writeIdentity(report: TargetIdentityReport): void {
+  mkdirSync('artifacts', { recursive: true });
+  writeFileSync(IDENTITY_REPORT_PATH, JSON.stringify(report, null, 2));
 }
 
 function seal(label: string): EvidenceEvent {
@@ -119,6 +153,60 @@ try {
   check('production URL 即使在 allowlist 仍被拒绝', (() => {
     try { validateProbeTarget('https://store-production.example', ['store-production.example']); return false; }
     catch { return true; }
+  })());
+
+  // ---- "测错系统" 家族：打得通 != 打对了 ----
+  // 这一族攻击不伪造任何证据，每条证据都自洽、provenance 完整、hash 全对。
+  // 它们唯一的问题是：整场运行量的是另一套长得一样的栈。
+  writeRuntimeArtifacts(goodEvent);
+  check('完整链路 + 真实身份观测仍然 PASS', run('scripts/evidence-gate.ts', ['--packet', packet]).status === 0);
+
+  rmSync(IDENTITY_REPORT_PATH, { force: true });
+  check('缺身份观测产物不得通过证据 gate', run('scripts/evidence-gate.ts', ['--packet', packet]).status !== 0);
+
+  writeIdentity(identityReport({
+    observed_environment_id: 'store-staging-docker',
+    ok: false,
+    reasons: ['打得通但打错系统：期望 store-staging，实际 store-staging-docker'],
+  }));
+  check('打得通但打错系统被拒绝', run('scripts/evidence-gate.ts', ['--packet', packet]).status !== 0);
+
+  // 攻击者把 ok 改回 true，但观测值仍是另一套栈 —— gate 不信自报的 ok，只信观测值本身。
+  writeIdentity(identityReport({ observed_environment_id: 'store-staging-docker', ok: true, reasons: [] }));
+  check('伪造 ok:true 但观测值仍是另一套栈，依然被拒绝', run('scripts/evidence-gate.ts', ['--packet', packet]).status !== 0);
+
+  // 对端根本不返回指纹 header：无法归属的响应等同于身份不明。
+  writeIdentity(identityReport({ observed_environment_id: null, ok: true, reasons: [] }));
+  check('对端不返回环境指纹被拒绝', run('scripts/evidence-gate.ts', ['--packet', packet]).status !== 0);
+
+  // 拿另一个 Packet 上采到的身份证明来复用。
+  writeIdentity(identityReport({ packet_sha256: '0'.repeat(64) }));
+  check('跨 Packet 复用身份证明被拒绝', run('scripts/evidence-gate.ts', ['--packet', packet]).status !== 0);
+
+  // 采集器本身：HTTP 200 + 完全可达，但对端自报是另一套栈。
+  check('采集器对 200-但-错栈 直接判不通过', await (async () => {
+    const probeEnv: NodeJS.ProcessEnv = {
+      STORE_E2E_BASE_URL: 'https://store-staging.internal',
+      STORE_E2E_ALLOWED_HOSTS: 'store-staging.internal',
+    };
+    const report = await probeTargetIdentity(
+      readYAML<BugPacket>(packet), packet, probeEnv,
+      async () => new Response(null, { status: 200, headers: { 'x-fesun-environment': 'store-staging-docker' } }),
+    );
+    return report.ok === false && report.observed_environment_id === 'store-staging-docker';
+  })());
+
+  check('采集器对真实目标判通过', await (async () => {
+    const probeEnv: NodeJS.ProcessEnv = {
+      STORE_E2E_BASE_URL: 'https://store-staging.internal',
+      STORE_E2E_ALLOWED_HOSTS: 'store-staging.internal',
+    };
+    const report = await probeTargetIdentity(
+      readYAML<BugPacket>(packet), packet, probeEnv,
+      async () => new Response(null, { status: 401, headers: { 'x-fesun-environment': 'store-staging' } }),
+    );
+    // 401 也算数：未授权的响应同样能证明"是谁在应答"。
+    return report.ok === true && report.http_status === 401;
   })());
 } finally {
   rmSync(join(root, 'artifacts'), { recursive: true, force: true });

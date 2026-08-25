@@ -3,6 +3,8 @@
 ## 数据流
 
 ```
+verify-target-identity.ts（受保护 QC 代码，先于一切采集）
+   → artifacts/target-identity.json                (线上观测的环境指纹)
 Playwright 运行（无特权）
    → artifacts/report.json                         (Playwright 官方 JSON reporter)
    → artifacts/evidence-raw/*.json                 (Reporter 封装 supporting attachment)
@@ -20,6 +22,14 @@ GitHub Required Check 只读 verdict.json.merge_allowed
 AI 只能读 `verdict.json` 写人类报告 `report.md`。候选测试提供的 attachment 永远标记为 `playwright_attachment`，不能冒充 `trusted_http_probe`，也不能单独满足要求可信后端复判的 Oracle。
 
 每条 evidence 必须绑定 `run_id/repo/base_sha/head_sha/qc_sha/packet_sha256/test_sha256/environment_id/correlation_id`，并包含原始响应哈希。任一身份或哈希不一致即拒绝。
+
+## 目标身份必须观测，不能声明
+
+`provenance.environment_id` 由 `QC_ENVIRONMENT_ID` 注入，是 caller 的**声明**；`expected_environment_id` 是 Packet 的**声明**。两者比对无法发现"整场运行量的是另一套长得一样的栈"。
+
+因此 `artifacts/target-identity.json` 是必需产物：它记录在候选 base URL 上实际观测到的环境指纹。evidence-gate 校验该观测的 `packet_sha256/ base_url_env / target_system / identity_header` 与本 Packet 一致，且 `observed_environment_id` 等于 `expected_environment_id`。产物缺失、观测不符、或用别的 Packet 采到的身份证明来复用，一律拒绝。gate 不采信产物里自报的 `ok`，只采信 `observed_environment_id` 本身。
+
+身份探测**不得携带任何凭据**：在确认对端身份之前不能把 token 交给它，而"你是谁"本就应当无需登录即可回答。
 
 ## 证据里禁止出现的判定字段
 

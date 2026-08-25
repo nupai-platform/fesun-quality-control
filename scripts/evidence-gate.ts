@@ -14,6 +14,11 @@ import {
   type EvidenceEvent,
   type GateResult,
 } from './lib.ts';
+import {
+  evaluateTargetIdentity,
+  IDENTITY_REPORT_PATH,
+  type TargetIdentityReport,
+} from './verify-target-identity.ts';
 
 const SCHEMA = fileURLToPath(new URL('../schemas/evidence-event.schema.json', import.meta.url));
 
@@ -34,6 +39,9 @@ export function evaluateEvidence(
   addFormats(ajv);
   const validate = ajv.compile(readJSON<object>(SCHEMA));
   const packetHash = sha256File(packetPath);
+  // NOTE: environment_id here is a declaration on both sides (QC_ENVIRONMENT_ID vs the Packet).
+  // It only becomes a real constraint because main() additionally binds this run to the on-the-wire
+  // observation in artifacts/target-identity.json. Never drop that check and keep this one.
   const expectedProvenance: Record<string, string | undefined> = {
     run_id: env.QC_RUN_ID,
     repo: env.GITHUB_REPOSITORY,
@@ -111,6 +119,7 @@ function main(): void {
     'artifacts/report.json',
     'artifacts/reporter-summary.json',
     'artifacts/packet-validation.json',
+    IDENTITY_REPORT_PATH,
   ]) {
     if (!globSync(required, { nodir: true }).length) reasons.push(`缺必需产物: ${required}`);
   }
@@ -124,6 +133,20 @@ function main(): void {
     const validation = readJSON<{ ok?: boolean; packet_sha256?: string }>('artifacts/packet-validation.json');
     if (validation.ok !== true) reasons.push('packet-validation 未通过');
     if (validation.packet_sha256 !== sha256File(packetPath)) reasons.push('packet-validation 对应的 Packet 已变化');
+  }
+
+  if (packetPath) {
+    let identity: TargetIdentityReport | undefined;
+    try { identity = readJSON<TargetIdentityReport>(IDENTITY_REPORT_PATH); }
+    catch (error) { reasons.push(`target-identity 产物不可读: ${(error as Error).message}`); }
+    if (identity) {
+      try {
+        const checked = evaluateTargetIdentity(readYAML<BugPacket>(packetPath), packetPath, identity);
+        reasons.push(...checked.reasons.map((reason) => `target-identity: ${reason}`));
+      } catch (error) {
+        reasons.push(`target-identity: ${(error as Error).message}`);
+      }
+    }
   }
 
   const files = globSync([
@@ -141,6 +164,7 @@ function main(): void {
     computed_by: 'evidence-gate.ts',
     generated_at: new Date().toISOString(),
     packet: packetPath,
+    target_identity: IDENTITY_REPORT_PATH,
     evidence_count: checked.evidence_count,
     evidence_files: files,
     reasons,

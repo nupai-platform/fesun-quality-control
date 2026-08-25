@@ -14,6 +14,7 @@
     "test:coverage": "c8 --check-coverage --lines 80 --functions 80 --branches 60 --reporter=text --reporter=json-summary npm test",
     "classify-risk": "tsx scripts/classify-risk.ts",
     "validate-packet": "tsx scripts/validate-packet.ts",
+    "verify-target-identity": "tsx scripts/verify-target-identity.ts",
     "collect-oracle-evidence": "tsx scripts/collect-oracle-evidence.ts",
     "run-counterfactual": "tsx scripts/run-counterfactual.ts",
     "emit-alert": "tsx scripts/emit-alert.ts",
