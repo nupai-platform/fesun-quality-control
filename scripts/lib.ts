@@ -39,6 +39,7 @@ export interface BugPacket {
     base_url_env: string;
     expected_environment_id: string;
     environment_id_header?: string;
+    identity_probe_path?: string;
     allowed_hosts_env: string;
     account?: { username_env?: string; password_env?: string; token_env?: string; role?: string };
   };

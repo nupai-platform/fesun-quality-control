@@ -64,6 +64,7 @@
         "base_url_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]+$" },
         "expected_environment_id": { "type": "string", "minLength": 3 },
         "environment_id_header": { "type": "string", "default": "x-fesun-environment" },
+        "identity_probe_path": { "type": "string", "pattern": "^/[^\\s]*$", "default": "/" },
         "allowed_hosts_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]+$" },
         "account": {
           "type": "object",

@@ -110,6 +110,23 @@ jobs:
         continue-on-error: true
         run: npm --prefix testing/acceptance exec -- playwright install --with-deps chromium
 
+      # "打得通" != "打对了"。Prove on the wire which stack answers at the candidate base URL
+      # BEFORE spending a suite run on it. Writes artifacts/target-identity.json either way;
+      # evidence-gate binds every evidence event to that observation and fails closed without it.
+      - name: Verify target identity on the wire
+        continue-on-error: true
+        env:
+          QC_PACKET_PATH: ${{ inputs.bug_packet_path }}
+          STORE_E2E_BASE_URL: ${{ secrets.E2E_BASE_URL }}
+          STORE_E2E_ALLOWED_HOSTS: ${{ secrets.E2E_ALLOWED_HOSTS }}
+          CRM_E2E_BASE_URL: ${{ secrets.E2E_BASE_URL }}
+          CRM_E2E_ALLOWED_HOSTS: ${{ secrets.E2E_ALLOWED_HOSTS }}
+          MOS_E2E_BASE_URL: ${{ secrets.E2E_BASE_URL }}
+          MOS_E2E_ALLOWED_HOSTS: ${{ secrets.E2E_ALLOWED_HOSTS }}
+          PLATFORM_E2E_BASE_URL: ${{ secrets.E2E_BASE_URL }}
+          PLATFORM_E2E_ALLOWED_HOSTS: ${{ secrets.E2E_ALLOWED_HOSTS }}
+        run: .qc/node_modules/.bin/tsx .qc/scripts/verify-target-identity.ts --packet "$QC_PACKET_PATH"
+
       - name: Run 1 with machine evidence reporter
         continue-on-error: true
         env:
